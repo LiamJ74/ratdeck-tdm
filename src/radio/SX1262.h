@@ -56,6 +56,7 @@ public:
     float packetSnr();
     bool isRadioOnline() { return _radioOnline; }
     long getPreambleLength() const { return _preambleLength; }
+    bool getLdro() const { return _ldro; }
     uint8_t readRegister(uint16_t address);
     uint16_t getDeviceErrors();
     void clearDeviceErrors();
@@ -78,13 +79,16 @@ public:
     void standby();
     void sleep();
 
+    // --- Sync word (public for RadioArbitrator) ---
+    void setSyncWord(uint16_t sw);
+    void writeRegister(uint16_t address, uint8_t value);
+
     // --- Misc ---
     uint8_t random();
 
 private:
     bool preInit();
     void reset();
-    void writeRegister(uint16_t address, uint8_t value);
     uint8_t singleTransfer(uint8_t opcode, uint16_t address, uint8_t value);
     void executeOpcode(uint8_t opcode, uint8_t* buffer, uint8_t size);
     void executeOpcodeRead(uint8_t opcode, uint8_t* buffer, uint8_t size);
@@ -98,7 +102,6 @@ private:
     void enableTCXO();
     void setModulationParams(uint8_t sf, uint8_t bw, uint8_t cr, int ldro);
     void setPacketParams(uint32_t preamble, uint8_t headermode, uint8_t length, uint8_t crc);
-    void setSyncWord(uint16_t sw);
     void explicitHeaderMode();
     void implicitHeaderMode();
     void handleLowDataRate();

@@ -8,6 +8,23 @@
 #define RNODE_FLAG_SPLIT    0x01
 #define RNODE_NIBBLE_SEQ    0xF0
 
+// Reticulum packet type extraction from first payload byte (bits 1-0)
+#define RNS_PKT_TYPE(b)    ((b) & 0x03)
+#define RNS_TYPE_DATA       0x00
+#define RNS_TYPE_ANNOUNCE   0x01
+#define RNS_TYPE_LINKREQUEST 0x02
+#define RNS_TYPE_PROOF      0x03
+
+static const char* rnsPacketTypeName(uint8_t pktType) {
+    switch (pktType) {
+        case RNS_TYPE_DATA:        return "DATA";
+        case RNS_TYPE_ANNOUNCE:    return "ANNOUNCE";
+        case RNS_TYPE_LINKREQUEST: return "LINKREQUEST";
+        case RNS_TYPE_PROOF:       return "PROOF";
+        default:                   return "UNKNOWN";
+    }
+}
+
 LoRaInterface::LoRaInterface(SX1262* radio, const char* name)
     : RNS::InterfaceImpl(name), _radio(radio)
 {
@@ -29,7 +46,12 @@ bool LoRaInterface::start() {
     }
     _online = true;
     _radio->receive();
-    Serial.println("[LORA_IF] Interface started");
+    Serial.printf("[LORA_IF] Interface started: SF%d BW%lu CR4/%d LDRO=%s freq=%lu\n",
+        _radio->getSpreadingFactor(),
+        (unsigned long)_radio->getSignalBandwidth(),
+        _radio->getCodingRate4(),
+        _radio->getLdro() ? "ON" : "OFF",
+        (unsigned long)_radio->getFrequency());
     return true;
 }
 
@@ -46,17 +68,20 @@ void LoRaInterface::send_outgoing(const RNS::Bytes& data) {
         return;
     }
 
+    // Parse Reticulum packet type from first byte
+    uint8_t rnsPktType = (data.size() > 0) ? RNS_PKT_TYPE(data.data()[0]) : 0xFF;
+
     // Build RNode-compatible 1-byte header:
     //   Upper nibble: random sequence number (for split-packet tracking)
     //   Lower nibble: flags (FLAG_SPLIT=0x01 if packet won't fit in single frame)
     uint8_t header = (uint8_t)(random(256)) & RNODE_NIBBLE_SEQ;  // Random upper nibble, flags=0
 
-    Serial.printf("[LORA_IF] TX: sending %d bytes, radio: SF%d BW%lu CR%d preamble=%ld freq=%lu txp=%d\n",
+    Serial.printf("[LORA_IF] TX: %s %d bytes, SF%d BW%lu CR%d freq=%lu txp=%d\n",
+        rnsPacketTypeName(rnsPktType),
         data.size(),
         _radio->getSpreadingFactor(),
         (unsigned long)_radio->getSignalBandwidth(),
         _radio->getCodingRate4(),
-        _radio->getPreambleLength(),
         (unsigned long)_radio->getFrequency(),
         _radio->getTxPower());
 
@@ -68,23 +93,20 @@ void LoRaInterface::send_outgoing(const RNS::Bytes& data) {
     _txPending = true;
     _txData = data;
     InterfaceImpl::handle_outgoing(data);
+
     Serial.printf("[LORA_IF] TX %d+1 bytes queued (hdr=0x%02X)\n", data.size(), header);
 
     // Track airtime
     float airtimeMs = _radio->getAirtime(data.size() + RNODE_HEADER_L);
     unsigned long txNow = millis();
     if (txNow - _airtimeWindowStart >= AIRTIME_WINDOW_MS) {
-        _airtimeAccumMs = 0;
+        _airtimeAccumMs = airtimeMs;
         _airtimeWindowStart = txNow;
     } else {
-        float elapsed = (float)(txNow - _airtimeWindowStart);
-        float remaining = 1.0f - (elapsed / AIRTIME_WINDOW_MS);
-        if (remaining < 0) remaining = 0;
-        _airtimeAccumMs *= remaining;
-        _airtimeWindowStart = txNow;
+        _airtimeAccumMs += airtimeMs;
     }
-    _airtimeAccumMs += airtimeMs;
-    Serial.printf("[LORA_IF] TX airtime: %.1fms (util=%.1f%%)\n", airtimeMs, airtimeUtilization() * 100);
+    float utilPct = (AIRTIME_WINDOW_MS > 0) ? (_airtimeAccumMs / AIRTIME_WINDOW_MS) * 100.0f : 0;
+    Serial.printf("[LORA_IF] TX airtime: %.1fms (window util=%.2f%%)\n", airtimeMs, utilPct);
 }
 
 void LoRaInterface::loop() {
@@ -126,21 +148,28 @@ void LoRaInterface::loop() {
         uint8_t header = raw[0];
         int payloadSize = packetSize - RNODE_HEADER_L;
 
-        Serial.printf("[LORA_IF] RX %d bytes (hdr=0x%02X, payload=%d), RSSI=%d, SNR=%.1f\n",
+        // Decode Reticulum packet type from first payload byte
+        uint8_t rnsPktType = (payloadSize > 0) ? RNS_PKT_TYPE(raw[RNODE_HEADER_L]) : 0xFF;
+
+        Serial.printf("[LORA_IF] RX %s: %d bytes (hdr=0x%02X, payload=%d), RSSI=%d, SNR=%.1f\n",
+                      rnsPacketTypeName(rnsPktType),
                       packetSize, header, payloadSize,
                       _radio->packetRssi(), _radio->packetSnr());
 
-        // Hex dump first 32 bytes for debugging interop
-        Serial.printf("[LORA_IF] RX hex: ");
-        for (int i = 0; i < packetSize && i < 32; i++) Serial.printf("%02X ", raw[i]);
+        // Full hex dump for debugging interop (skip RNode header byte)
+        Serial.printf("[LORA_IF] RX payload hex (%d bytes): ", payloadSize);
+        for (int i = RNODE_HEADER_L; i < packetSize; i++) Serial.printf("%02X ", raw[i]);
         Serial.println();
 
         RNS::Bytes buf(payloadSize);
         memcpy(buf.writable(payloadSize), raw + RNODE_HEADER_L, payloadSize);
         InterfaceImpl::handle_incoming(buf);
 
-        // Re-enter RX
-        _radio->receive();
+        // Re-enter RX only if handle_incoming didn't trigger an outgoing TX
+        // (e.g. path request → immediate announce response)
+        if (!_txPending) {
+            _radio->receive();
+        }
     } else if (packetSize > 0) {
         // Packet too small (only header, no payload) — discard
         Serial.printf("[LORA_IF] RX runt packet (%d bytes), discarding\n", packetSize);

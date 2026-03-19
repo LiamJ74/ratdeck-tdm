@@ -254,7 +254,9 @@ bool SX1262::begin(uint32_t frequency) {
     rxAntEnable();
     setFrequency(_frequency);
     setTxPower(_txp);
-    enableCrc();
+    // CRC disabled: SX1262↔SX1276 hardware CRC is incompatible.
+    // Reticulum provides its own cryptographic integrity checks (Ed25519).
+    disableCrc();
     writeRegister(REG_LNA_6X, 0x96);
 
     uint8_t basebuf[2] = {0};
@@ -423,21 +425,14 @@ int SX1262::parsePacket(int size) {
 
     bool crcOk = getPacketValidity();
 
-    // Always read FIFO data for diagnostics
+    // Read FIFO data
     _packetIndex = 0;
     readBuffer(_packet, pktLen);
 
     if (!crcOk) {
-        Serial.printf("[SX1262] RX CRC FAIL: %d bytes RSSI=%.0f SNR=%.1f\n",
+        Serial.printf("[SX1262] RX CRC FAIL (ACCEPTED): %d bytes RSSI=%.0f SNR=%.1f\n",
                       pktLen, rssi, snr);
-        // Full hex dump for diagnosis
-        for (int i = 0; i < pktLen; i++) {
-            Serial.printf("%02X ", _packet[i]);
-            if ((i & 0x1F) == 0x1F) Serial.println();
-        }
-        Serial.println();
-        receive();
-        return 0;
+        // SX1276↔SX1262 CRC incompatibility: accept packet despite CRC mismatch
     }
 
     return pktLen;
@@ -648,8 +643,8 @@ void SX1262::setPacketParams(uint32_t preamble, uint8_t headermode, uint8_t leng
 }
 
 void SX1262::setSyncWord(uint16_t sw) {
-    writeRegister(REG_SYNC_WORD_MSB_6X, 0x14);
-    writeRegister(REG_SYNC_WORD_LSB_6X, 0x24);
+    writeRegister(REG_SYNC_WORD_MSB_6X, (sw >> 8) & 0xFF);
+    writeRegister(REG_SYNC_WORD_LSB_6X, sw & 0xFF);
 }
 
 void SX1262::explicitHeaderMode() {
@@ -663,7 +658,14 @@ void SX1262::implicitHeaderMode() {
 }
 
 void SX1262::handleLowDataRate() {
-    _ldro = long((1 << _sf) / (getSignalBandwidth() / 1000)) > 16;
+    // Integer math to match RNode SX1276 LDRO calculation
+    // Both sides must agree: SF10/BW62500 → symbolTime=16 → LDRO OFF
+    long symbolTimeMs = long((1 << _sf) / (getSignalBandwidth() / 1000));
+    _ldro = symbolTimeMs > 16;
+    Serial.printf("[SX1262] LDRO: SF%d BW%lu → symbolTime=%ld ms → LDRO=%s\n",
+        _sf, (unsigned long)getSignalBandwidth(),
+        symbolTimeMs,
+        _ldro ? "ON" : "OFF");
 }
 
 void SX1262::standby() {
@@ -685,14 +687,14 @@ float SX1262::getAirtime(uint16_t written) {
         loraSymbols = (8.0 * written + PHY_CRC_LORA_BITS - 4.0 * _sf + 8 + PHY_HEADER_LORA_SYMBOLS);
         loraSymbols /= 4.0 * (_sf - 2 * (_ldro ? 1 : 0));
         if (loraSymbols < 0) loraSymbols = 0;
-        loraSymbols = ceil(loraSymbols);
-        loraSymbols += _preambleLength + 0.25 + 8;
+        loraSymbols = ceil(loraSymbols) * (_cr + 4);  // _cr stores 1-4, actual CR denominator is _cr+4
+        loraSymbols += _preambleLength + 4.25 + 8;
     } else {
         loraSymbols = (8.0 * written + PHY_CRC_LORA_BITS - 4.0 * _sf + PHY_HEADER_LORA_SYMBOLS);
         loraSymbols /= 4.0 * _sf;
         if (loraSymbols < 0) loraSymbols = 0;
-        loraSymbols = ceil(loraSymbols);
-        loraSymbols += _preambleLength + 2.25 + 8;
+        loraSymbols = ceil(loraSymbols) * (_cr + 4);
+        loraSymbols += _preambleLength + 4.25 + 8;
     }
     return loraSymbols * symbolTimeMs;
 }

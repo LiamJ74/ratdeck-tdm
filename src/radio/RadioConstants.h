@@ -94,7 +94,7 @@
 #define FREQ_STEP_6X    (double)(XTAL_FREQ_6X / FREQ_DIV_6X)
 
 // --- TX Timeout Multiplier ---
-#define MODEM_TIMEOUT_MULT          1.5
+#define MODEM_TIMEOUT_MULT          5.0
 
 // --- LoRa PHY Constants ---
 #define PHY_HEADER_LORA_SYMBOLS     8

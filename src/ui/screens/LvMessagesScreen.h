@@ -11,6 +11,7 @@ class AnnounceManager;
 class LvMessagesScreen : public LvScreen {
 public:
     using OpenCallback = std::function<void(const std::string& peerHex)>;
+    using NewMessageCallback = std::function<void()>;
 
     void createUI(lv_obj_t* parent) override;
     void refreshUI() override;
@@ -20,6 +21,7 @@ public:
     void setLXMFManager(LXMFManager* lxmf) { _lxmf = lxmf; }
     void setAnnounceManager(AnnounceManager* am) { _am = am; }
     void setOpenCallback(OpenCallback cb) { _onOpen = cb; }
+    void setNewMessageCallback(NewMessageCallback cb) { _onNewMsg = cb; }
     void setUIManager(class UIManager* ui) { _ui = ui; }
     bool handleLongPress() override;
 
@@ -34,6 +36,7 @@ private:
     AnnounceManager* _am = nullptr;
     class UIManager* _ui = nullptr;
     OpenCallback _onOpen;
+    NewMessageCallback _onNewMsg;
     int _lastConvCount = -1;
     int _lastUnreadTotal = 0;
     int _selectedIdx = 0;

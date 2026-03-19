@@ -12,7 +12,7 @@ void LvContactsScreen::createUI(lv_obj_t* parent) {
     _lblEmpty = lv_label_create(parent);
     lv_obj_set_style_text_font(_lblEmpty, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(_lblEmpty, lv_color_hex(Theme::MUTED), 0);
-    lv_label_set_text(_lblEmpty, "No saved contacts");
+    lv_label_set_text(_lblEmpty, "No saved contacts\n[n] Add contact");
     lv_obj_center(_lblEmpty);
 
     _list = lv_obj_create(parent);
@@ -61,6 +61,7 @@ void LvContactsScreen::onEnter() {
     _lastContactCount = -1;
     _selectedIdx = 0;
     _viewportStart = 0;
+    _lpState = LP_NONE;
     rebuildList();
 }
 
@@ -115,7 +116,6 @@ void LvContactsScreen::syncVisibleRows() {
         return;
     }
 
-    // Compute viewport centered on selection
     int halfPool = ROW_POOL_SIZE / 2;
     _viewportStart = _selectedIdx - halfPool;
     if (_viewportStart < 0) _viewportStart = 0;
@@ -142,23 +142,73 @@ void LvContactsScreen::syncVisibleRows() {
 
         lv_obj_set_style_bg_color(_poolRows[i], lv_color_hex(
             isSelected ? Theme::SELECTION_BG : Theme::BG), 0);
-        lv_label_set_text(_poolNameLabels[i], node.name.c_str());
+
+        // Show name or truncated hash
+        if (!node.name.empty()) {
+            lv_label_set_text(_poolNameLabels[i], node.name.c_str());
+        } else {
+            std::string shortHash = node.hash.toHex().substr(0, 16) + "...";
+            lv_label_set_text(_poolNameLabels[i], shortHash.c_str());
+        }
     }
 }
 
 bool LvContactsScreen::handleLongPress() {
     if (!_am || _contactIndices.empty()) return false;
     if (_selectedIdx < 0 || _selectedIdx >= (int)_contactIndices.size()) return false;
-    _confirmDelete = true;
-    if (_ui) _ui->lvStatusBar().showToast("Delete contact? Enter=Yes Esc=No", 5000);
+    _lpState = LP_MENU;
+    _menuIdx = 0;
+    if (_ui) _ui->lvStatusBar().showToast(">> Message <<  Rename  Delete", 5000);
     return true;
 }
 
 bool LvContactsScreen::handleKey(const KeyEvent& event) {
-    if (!_am || _contactIndices.empty()) return false;
+    // Long-press menu mode
+    if (_lpState == LP_MENU) {
+        if (event.up || event.down) {
+            _menuIdx = (_menuIdx + (event.down ? 1 : -1) + 3) % 3;
+            const char* labels[] = {
+                ">> Message <<  Rename  Delete",
+                "Message  >> Rename <<  Delete",
+                "Message  Rename  >> Delete <<"
+            };
+            if (_ui) _ui->lvStatusBar().showToast(labels[_menuIdx], 5000);
+            return true;
+        }
+        if (event.enter || event.character == '\n' || event.character == '\r') {
+            if (_selectedIdx >= 0 && _selectedIdx < (int)_contactIndices.size()) {
+                int nodeIdx = _contactIndices[_selectedIdx];
+                const auto& node = _am->nodes()[nodeIdx];
+
+                if (_menuIdx == 0) {
+                    // Message: open chat
+                    if (_onSelect) _onSelect(node.hash.toHex());
+                } else if (_menuIdx == 1) {
+                    // Rename: prompt via toast, enter rename mode
+                    _lpState = LP_RENAME;
+                    if (_ui) _ui->lvStatusBar().showToast("Type new name, Enter to save", 5000);
+                    // Clear the name temporarily to indicate editing
+                    return true;
+                } else if (_menuIdx == 2) {
+                    // Delete: confirm
+                    _lpState = LP_CONFIRM_DELETE;
+                    if (_ui) _ui->lvStatusBar().showToast("Delete contact? Enter=Yes Esc=No", 5000);
+                    return true;
+                }
+            }
+            _lpState = LP_NONE;
+            return true;
+        }
+        if (event.del || event.character == 8) {
+            _lpState = LP_NONE;
+            if (_ui) _ui->lvStatusBar().showToast("Cancelled", 800);
+            return true;
+        }
+        return true;
+    }
 
     // Confirm delete mode
-    if (_confirmDelete) {
+    if (_lpState == LP_CONFIRM_DELETE) {
         if (event.enter || event.character == '\n' || event.character == '\r') {
             if (_selectedIdx >= 0 && _selectedIdx < (int)_contactIndices.size()) {
                 int nodeIdx = _contactIndices[_selectedIdx];
@@ -171,15 +221,76 @@ bool LvContactsScreen::handleKey(const KeyEvent& event) {
                     rebuildList();
                 }
             }
-            _confirmDelete = false;
+            _lpState = LP_NONE;
             return true;
         }
-        _confirmDelete = false;
+        _lpState = LP_NONE;
         if (_ui) _ui->lvStatusBar().showToast("Cancelled", 800);
         return true;
     }
 
+    // Rename mode: collect characters for new name
+    if (_lpState == LP_RENAME) {
+        static std::string newName;
+        if (event.enter || event.character == '\n' || event.character == '\r') {
+            if (_selectedIdx >= 0 && _selectedIdx < (int)_contactIndices.size()) {
+                int nodeIdx = _contactIndices[_selectedIdx];
+                auto& nodes = const_cast<std::vector<DiscoveredNode>&>(_am->nodes());
+                if (nodeIdx >= 0 && nodeIdx < (int)nodes.size()) {
+                    if (!newName.empty()) {
+                        nodes[nodeIdx].name = newName;
+                        _am->saveContacts();
+                        _am->saveNameCache();
+                        if (_ui) _ui->lvStatusBar().showToast("Renamed!", 1200);
+                        syncVisibleRows();
+                    } else {
+                        if (_ui) _ui->lvStatusBar().showToast("Name unchanged", 800);
+                    }
+                }
+            }
+            newName.clear();
+            _lpState = LP_NONE;
+            return true;
+        }
+        if (event.character == 0x1B) {
+            newName.clear();
+            _lpState = LP_NONE;
+            if (_ui) _ui->lvStatusBar().showToast("Cancelled", 800);
+            return true;
+        }
+        if (event.del || event.character == 8) {
+            if (!newName.empty()) newName.pop_back();
+            if (_ui) {
+                std::string preview = "Name: " + (newName.empty() ? "_" : newName);
+                _ui->lvStatusBar().showToast(preview.c_str(), 5000);
+            }
+            return true;
+        }
+        if (event.character >= 0x20 && event.character <= 0x7E && newName.size() < 16) {
+            newName += event.character;
+            if (_ui) {
+                std::string preview = "Name: " + newName;
+                _ui->lvStatusBar().showToast(preview.c_str(), 5000);
+            }
+            return true;
+        }
+        return true;
+    }
+
+    // Normal mode
+    if (!_am) return false;
+
+    // 'n' key: add new contact
+    if (event.character == 'n' || event.character == 'N') {
+        if (_onAddContact) _onAddContact();
+        return true;
+    }
+
     int count = (int)_contactIndices.size();
+    if (count == 0) {
+        // Even with empty list, 'n' is handled above
+        return false;
+    }
 
     if (event.up) {
         if (_selectedIdx > 0) {

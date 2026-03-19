@@ -10,6 +10,7 @@ class AnnounceManager;
 class LvContactsScreen : public LvScreen {
 public:
     using NodeSelectedCallback = std::function<void(const std::string& peerHex)>;
+    using AddContactCallback = std::function<void()>;
 
     void createUI(lv_obj_t* parent) override;
     void refreshUI() override;
@@ -18,6 +19,7 @@ public:
 
     void setAnnounceManager(AnnounceManager* am) { _am = am; }
     void setNodeSelectedCallback(NodeSelectedCallback cb) { _onSelect = cb; }
+    void setAddContactCallback(AddContactCallback cb) { _onAddContact = cb; }
     void setUIManager(class UIManager* ui) { _ui = ui; }
     bool handleLongPress() override;
 
@@ -28,10 +30,14 @@ private:
     void syncVisibleRows();
     void updateSelection(int oldIdx, int newIdx);
 
+    enum LPState { LP_NONE, LP_MENU, LP_CONFIRM_DELETE, LP_RENAME };
+
     AnnounceManager* _am = nullptr;
     class UIManager* _ui = nullptr;
     NodeSelectedCallback _onSelect;
-    bool _confirmDelete = false;
+    AddContactCallback _onAddContact;
+    LPState _lpState = LP_NONE;
+    int _menuIdx = 0;
     int _lastContactCount = -1;
     int _selectedIdx = 0;
     int _viewportStart = 0;

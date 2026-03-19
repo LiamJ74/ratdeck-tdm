@@ -52,6 +52,7 @@ private:
     lv_obj_t* _inputRow = nullptr;
     lv_obj_t* _textarea = nullptr;
     lv_obj_t* _btnSend = nullptr;
+    lv_obj_t* _btnPropSync = nullptr;
 
     // Per-message status labels for partial updates (avoids full rebuild)
     std::vector<lv_obj_t*> _statusLabels;

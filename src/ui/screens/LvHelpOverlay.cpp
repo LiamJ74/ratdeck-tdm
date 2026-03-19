@@ -34,6 +34,7 @@ void LvHelpOverlay::create() {
     mkLabel("Ctrl+D  Diagnostics", Theme::PRIMARY);
     mkLabel("Ctrl+T  Radio Test", Theme::PRIMARY);
     mkLabel("Ctrl+R  RSSI Monitor", Theme::PRIMARY);
+    mkLabel("Ctrl+L  Launcher", Theme::PRIMARY);
     mkLabel(",  /    Prev/Next Tab", Theme::PRIMARY);
     mkLabel("Esc     Back", Theme::PRIMARY);
     mkLabel("", Theme::MUTED);

@@ -311,6 +311,12 @@ bool LvMessagesScreen::handleKey(const KeyEvent& event) {
         return true;
     }
 
+    // 'n' key: new message
+    if (event.character == 'n' || event.character == 'N') {
+        if (_onNewMsg) _onNewMsg();
+        return true;
+    }
+
     int count = (int)_lxmf->conversations().size();
     if (count == 0) return false;
 

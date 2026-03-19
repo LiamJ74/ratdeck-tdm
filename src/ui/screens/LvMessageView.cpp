@@ -47,6 +47,23 @@ void LvMessageView::createUI(lv_obj_t* parent) {
     lv_obj_set_style_text_color(_lblHeader, lv_color_hex(Theme::ACCENT), 0);
     lv_obj_align(_lblHeader, LV_ALIGN_LEFT_MID, 4, 0);
 
+    // Propagation sync button (right side of header)
+    _btnPropSync = lv_btn_create(_header);
+    lv_obj_set_size(_btnPropSync, 36, 18);
+    lv_obj_align(_btnPropSync, LV_ALIGN_RIGHT_MID, -4, 0);
+    lv_obj_set_style_bg_color(_btnPropSync, lv_color_hex(0x334455), 0);
+    lv_obj_set_style_radius(_btnPropSync, 3, 0);
+    lv_obj_set_style_pad_all(_btnPropSync, 0, 0);
+    lv_obj_t* syncLbl = lv_label_create(_btnPropSync);
+    lv_obj_set_style_text_font(syncLbl, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(syncLbl, lv_color_hex(Theme::PRIMARY), 0);
+    lv_label_set_text(syncLbl, "Prop");
+    lv_obj_center(syncLbl);
+    // Hide if no prop node configured
+    if (!_lxmf || !_lxmf->hasPropagationNode()) {
+        lv_obj_add_flag(_btnPropSync, LV_OBJ_FLAG_HIDDEN);
+    }
+
     // Message scroll area (middle, grows to fill)
     _msgScroll = lv_obj_create(parent);
     lv_obj_set_width(_msgScroll, lv_pct(100));
@@ -103,6 +120,7 @@ void LvMessageView::destroyUI() {
     _inputRow = nullptr;
     _textarea = nullptr;
     _btnSend = nullptr;
+    _btnPropSync = nullptr;
     LvScreen::destroyUI();
 }
 
@@ -135,6 +153,14 @@ void LvMessageView::onEnter() {
     }
     if (_textarea) {
         lv_textarea_set_text(_textarea, "");
+    }
+    // Show/hide propagation button based on config
+    if (_btnPropSync) {
+        if (_lxmf && _lxmf->hasPropagationNode()) {
+            lv_obj_clear_flag(_btnPropSync, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(_btnPropSync, LV_OBJ_FLAG_HIDDEN);
+        }
     }
     _cachedMsgs.clear();  // Force fresh load
     rebuildMessages();
@@ -336,6 +362,17 @@ bool LvMessageView::handleKey(const KeyEvent& event) {
 
     if (event.enter || event.character == '\n' || event.character == '\r') {
         sendCurrentMessage();
+        return true;
+    }
+
+    // Tab key = trigger propagation sync for this peer
+    if (event.character == '\t') {
+        if (_lxmf && _lxmf->hasPropagationNode()) {
+            _lxmf->requestPropSync();
+            if (_ui) _ui->lvStatusBar().showToast("Prop sync...", 1200);
+        } else {
+            if (_ui) _ui->lvStatusBar().showToast("No prop node set", 1200);
+        }
         return true;
     }
 

@@ -4,10 +4,10 @@
 // RatDeck — Compile-Time Configuration
 // =============================================================================
 
-#define RATDECK_VERSION_MAJOR  1
-#define RATDECK_VERSION_MINOR  6
-#define RATDECK_VERSION_PATCH  2
-#define RATDECK_VERSION_STRING "1.6.2"
+#define RATDECK_VERSION_MAJOR  2
+#define RATDECK_VERSION_MINOR  0
+#define RATDECK_VERSION_PATCH  0
+#define RATDECK_VERSION_STRING "2.0.0-TDM"
 
 // --- Feature Flags ---
 #define HAS_DISPLAY     true

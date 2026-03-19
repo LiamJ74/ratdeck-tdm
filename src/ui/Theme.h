@@ -34,7 +34,7 @@ constexpr int CONTENT_H      = SCREEN_H - STATUS_BAR_H - TAB_BAR_H;
 constexpr int CONTENT_W      = SCREEN_W;
 
 // --- Tab Bar ---
-constexpr int TAB_COUNT      = 5;
+constexpr int TAB_COUNT      = 6;
 constexpr int TAB_W          = SCREEN_W / TAB_COUNT;
 
 }  // namespace Theme

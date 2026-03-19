@@ -116,7 +116,9 @@ void LvStatusBar::setBatteryPercent(int pct) {
 }
 
 void LvStatusBar::setTransportMode(const char* mode) {
-    (void)mode;
+    if (_lblBrand && mode) {
+        lv_label_set_text(_lblBrand, mode);
+    }
 }
 
 void LvStatusBar::flashAnnounce() {

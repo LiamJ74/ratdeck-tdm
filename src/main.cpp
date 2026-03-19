@@ -30,7 +30,10 @@
 #include "ui/screens/LvSettingsScreen.h"
 #include "ui/screens/LvHelpOverlay.h"
 // Map screen removed
+#include "ui/screens/LvMeshScreen.h"
 #include "ui/screens/LvNameInputScreen.h"
+#include "ui/screens/LvAddContactScreen.h"
+#include "ui/screens/LvNodePickerScreen.h"
 #include "ui/screens/LvDataCleanScreen.h"
 #include "storage/FlashStore.h"
 #include "storage/SDStore.h"
@@ -44,8 +47,11 @@
 #include "transport/TCPClientInterface.h"
 #include "transport/BLEInterface.h"
 #include "transport/BLESideband.h"
+#include "radio/RadioArbitrator.h"
+#include "mesh/MeshtasticHandler.h"
 #include "config/UserConfig.h"
 #include "audio/AudioNotify.h"
+#include "hal/LauncherReturn.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <list>
@@ -90,6 +96,10 @@ Power powerMgr;
 AudioNotify audio;
 IdentityManager identityMgr;
 
+// --- TDM / Meshtastic ---
+RadioArbitrator arbitrator;
+MeshtasticHandler meshHandler;
+
 // --- LVGL Screens ---
 LvBootScreen lvBootScreen;
 LvHomeScreen lvHomeScreen;
@@ -100,7 +110,10 @@ LvMessageView lvMessageView;
 LvSettingsScreen lvSettingsScreen;
 LvHelpOverlay lvHelpOverlay;
 // LvMapScreen removed
+LvMeshScreen lvMeshScreen;
 LvNameInputScreen lvNameInputScreen;
+LvAddContactScreen lvAddContactScreen;
+LvNodePickerScreen lvNodePickerScreen;
 LvDataCleanScreen lvDataCleanScreen;
 
 // Tab-screen mapping (4 tabs) — LVGL versions
@@ -261,6 +274,16 @@ void onHotkeyRssiMonitor() {
     rssiMinVal = 0;
     rssiMaxVal = -200;
     rssiSampleCount = 0;
+}
+
+void onHotkeyLauncher() {
+    if (LauncherReturn::isLauncherPresent()) {
+        Serial.println("[HOTKEY] Returning to Launcher...");
+        LauncherReturn::returnToLauncher();
+    } else {
+        Serial.println("[HOTKEY] No Launcher detected");
+        ui.lvStatusBar().showToast("No Launcher found");
+    }
 }
 
 void onHotkeyRadioTest() {
@@ -424,6 +447,7 @@ void setup() {
     hotkeys.registerHotkey('d', "Diagnostics", onHotkeyDiag);
     hotkeys.registerHotkey('t', "Radio Test", onHotkeyRadioTest);
     hotkeys.registerHotkey('r', "RSSI Monitor", onHotkeyRssiMonitor);
+    hotkeys.registerHotkey('l', "Launcher", onHotkeyLauncher);
     hotkeys.setTabCycleCallback([](int dir) {
         ui.lvTabBar().cycleTab(dir);
         int tab = ui.lvTabBar().getActiveTab();
@@ -488,6 +512,16 @@ void setup() {
         ui.lvTabBar().setUnreadCount(LvTabBar::TAB_MSGS, lxmf.unreadCount());
         audio.playMessage();
     });
+    // Configure propagation node from user settings
+    if (!userConfig.settings().propagationNodeHash.isEmpty()) {
+        RNS::Bytes propHash;
+        propHash.assignHex(userConfig.settings().propagationNodeHash.c_str());
+        if (propHash.size() >= 16) {
+            lxmf.setPropagationNode(propHash);
+            Serial.printf("[LXMF] Propagation node set: %s\n",
+                          userConfig.settings().propagationNodeHash.c_str());
+        }
+    }
     // Pre-cache unread counts so first tab switch to Messages is instant
     lxmf.unreadCount();
     lvBootScreen.setProgress(0.75f, "LXMF ready");
@@ -552,6 +586,21 @@ void setup() {
     // Step 21: Apply radio config
     if (radioOnline) {
         auto& s = userConfig.settings();
+
+        // Migrate BW62500 → BW125000: SF10/BW62500 hits the LDRO 16ms boundary
+        // causing SX1262↔SX1276 interop corruption (different LDRO decisions)
+        if (s.loraBW == 62500) {
+            Serial.println("[CONFIG] Migrating BW62500 → BW125000 (LDRO boundary fix)");
+            userConfig.settings().loraBW = 125000;
+            userConfig.save(sdStore, flash);
+        }
+        // Migrate SF10 → SF8: standard Reticulum/Sideband default for max compatibility
+        if (s.loraSF == 10 && s.loraBW == 125000) {
+            Serial.println("[CONFIG] Migrating SF10 → SF8 (Sideband compatibility)");
+            userConfig.settings().loraSF = 8;
+            userConfig.save(sdStore, flash);
+        }
+
         radio.setFrequency(s.loraFrequency);
         radio.setSpreadingFactor(s.loraSF);
         radio.setSignalBandwidth(s.loraBW);
@@ -564,6 +613,36 @@ void setup() {
                       (unsigned long)s.loraBW, s.loraCR, s.loraTxPower, s.loraPreamble);
     }
     lvBootScreen.setProgress(0.84f, "Radio configured");
+    // (LVGL boot renders via lv_timer_handler in setProgress)
+
+    // Step 21.5: RadioArbitrator + Meshtastic handler
+    if (radioOnline) {
+        arbitrator.begin(&radio);
+        // Update Reticulum profile from user config
+        RadioProfile retProfile;
+        retProfile.frequency      = userConfig.settings().loraFrequency;
+        retProfile.spreadingFactor = userConfig.settings().loraSF;
+        retProfile.bandwidth      = userConfig.settings().loraBW;
+        retProfile.codingRate     = userConfig.settings().loraCR;
+        retProfile.txPower        = userConfig.settings().loraTxPower;
+        retProfile.preambleLength = userConfig.settings().loraPreamble;
+        retProfile.syncWord       = SYNC_WORD_6X;
+        arbitrator.setReticulumProfile(retProfile);
+
+        // Apply Meshtastic profile from config
+        RadioProfile meshProfile = RadioArbitrator::defaultMeshtasticProfile();
+        meshProfile.frequency = userConfig.settings().meshFrequency;
+        meshProfile.spreadingFactor = userConfig.settings().meshSF;
+        meshProfile.bandwidth = userConfig.settings().meshBW;
+        arbitrator.setMeshtasticProfile(meshProfile);
+
+        // Apply TDM settings from config
+        arbitrator.setSlotDuration(userConfig.settings().tdmSlotMs);
+        arbitrator.setReticulumDuty(userConfig.settings().tdmRetDutyPct / 100.0f);
+        arbitrator.setMode((RadioMode)userConfig.settings().radioMode);
+    }
+    meshHandler.begin();
+    lvBootScreen.setProgress(0.85f, "TDM ready");
     // (LVGL boot renders via lv_timer_handler in setProgress)
 
     // Step 22: WiFi start
@@ -685,6 +764,10 @@ void setup() {
         ui.lvTabBar().setActiveTab(LvTabBar::TAB_MSGS);
         ui.setLvScreen(&lvMessageView);
     });
+    lvContactsScreen.setAddContactCallback([]() {
+        lvNodePickerScreen.setHashOnly(false);
+        ui.setLvScreen(&lvNodePickerScreen);
+    });
 
     lvNodesScreen.setAnnounceManager(announceManager);
     lvNodesScreen.setUIManager(&ui);
@@ -701,12 +784,66 @@ void setup() {
         lvMessageView.setPeerHex(peerHex);
         ui.setLvScreen(&lvMessageView);
     });
+    lvMessagesScreen.setNewMessageCallback([]() {
+        lvNodePickerScreen.setHashOnly(true);
+        ui.setLvScreen(&lvNodePickerScreen);
+    });
 
     lvMessageView.setLXMFManager(&lxmf);
     lvMessageView.setAnnounceManager(announceManager);
     lvMessageView.setUIManager(&ui);
     lvMessageView.setBackCallback([]() {
         ui.setLvScreen(&lvMessagesScreen);
+    });
+
+    // Add Contact / New Message screen
+    lvAddContactScreen.setDoneCallback([](const std::string& hash, const std::string& name) {
+        if (!name.empty()) {
+            // Add as saved contact with name
+            announceManager->addManualContact(hash, name);
+            ui.lvStatusBar().showToast("Contact added!", 1200);
+        }
+        // Open chat with this destination
+        lvMessageView.setPeerHex(hash);
+        ui.lvTabBar().setActiveTab(LvTabBar::TAB_MSGS);
+        ui.setLvScreen(&lvMessageView);
+    });
+    lvAddContactScreen.setCancelCallback([]() {
+        // Go back to node picker
+        ui.setLvScreen(&lvNodePickerScreen);
+    });
+
+    // Node Picker: browse discovered nodes to add as contact
+    lvNodePickerScreen.setAnnounceManager(announceManager);
+    lvNodePickerScreen.setUIManager(&ui);
+    lvNodePickerScreen.setPickCallback([](const std::string& hash, const std::string& name) {
+        // Save as contact if not already saved
+        const DiscoveredNode* existing = announceManager->findNodeByHex(hash);
+        if (existing && !existing->saved) {
+            auto& node = const_cast<DiscoveredNode&>(*existing);
+            node.saved = true;
+            announceManager->saveContacts();
+            ui.lvStatusBar().showToast("Contact added!", 1200);
+        } else if (!existing) {
+            announceManager->addManualContact(hash, name);
+            ui.lvStatusBar().showToast("Contact added!", 1200);
+        } else {
+            ui.lvStatusBar().showToast("Already a contact", 1200);
+        }
+        // Open chat with this contact
+        lvMessageView.setPeerHex(hash);
+        ui.lvTabBar().setActiveTab(LvTabBar::TAB_MSGS);
+        ui.setLvScreen(&lvMessageView);
+    });
+    lvNodePickerScreen.setManualCallback([]() {
+        // Open manual hash entry
+        lvAddContactScreen.setHashOnly(lvNodePickerScreen.isHashOnly());
+        ui.setLvScreen(&lvAddContactScreen);
+    });
+    lvNodePickerScreen.setCancelCallback([]() {
+        // Go back to previous tab screen
+        int tab = ui.lvTabBar().getActiveTab();
+        if (lvTabScreens[tab]) ui.setLvScreen(lvTabScreens[tab]);
     });
 
     lvSettingsScreen.setUserConfig(&userConfig);
@@ -720,6 +857,8 @@ void setup() {
     lvSettingsScreen.setRNS(&rns);
     lvSettingsScreen.setIdentityManager(&identityMgr);
     lvSettingsScreen.setUIManager(&ui);
+    lvSettingsScreen.setArbitrator(&arbitrator);
+    lvSettingsScreen.setLXMFManager(&lxmf);
     lvSettingsScreen.setIdentityHash(rns.destinationHashStr());
     lvSettingsScreen.setDestinationHash(rns.destinationHashHex());
     lvSettingsScreen.setSaveCallback([]() -> bool {
@@ -733,6 +872,10 @@ void setup() {
         if (announceManager) announceManager->clearTransientNodes();
     });
 
+    // Mesh screen dependencies
+    lvMeshScreen.setMeshtasticHandler(&meshHandler);
+    lvMeshScreen.setArbitrator(&arbitrator);
+
     // LVGL help overlay
     lvHelpOverlay.create();
 
@@ -741,6 +884,7 @@ void setup() {
     lvTabScreens[LvTabBar::TAB_CONTACTS] = &lvContactsScreen;
     lvTabScreens[LvTabBar::TAB_MSGS]     = &lvMessagesScreen;
     lvTabScreens[LvTabBar::TAB_NODES]    = &lvNodesScreen;
+    lvTabScreens[LvTabBar::TAB_MESH]     = &lvMeshScreen;
     lvTabScreens[LvTabBar::TAB_SETTINGS] = &lvSettingsScreen;
 
     ui.lvTabBar().setTabCallback([](int tab) {
@@ -894,14 +1038,20 @@ void loop() {
         }
     }
 
-    // 4. Reticulum loop (radio RX via LoRaInterface) — throttle to ~100Hz
-    {
+    // 4. RadioArbitrator TDM + protocol loops
+    arbitrator.loop();
+
+    if (arbitrator.isReticulumSlot()) {
+        // Reticulum loop (radio RX via LoRaInterface) — throttle to ~100Hz
         static unsigned long lastRNS = 0;
         unsigned long now = millis();
         if (now - lastRNS >= 10) {
             lastRNS = now;
             rns.loop();
         }
+    } else {
+        // Meshtastic slot — poll for incoming packets
+        meshHandler.poll(&radio);
     }
 
     // 5. Auto-announce every 5 minutes
@@ -1003,6 +1153,17 @@ void loop() {
                 if (tcp && tcp->isConnected()) { anyTcpUp = true; break; }
             }
             ui.lvStatusBar().setTCPConnected(anyTcpUp);
+
+            // TDM status indicator
+            if (arbitrator.getMode() == RADIO_MODE_TDM) {
+                ui.lvStatusBar().setTransportMode(
+                    arbitrator.isReticulumSlot() ? "[R] TDM" : "[M] TDM");
+            } else if (arbitrator.getMode() == RADIO_MODE_MESHTASTIC) {
+                ui.lvStatusBar().setTransportMode("[M] Mesh");
+            } else {
+                ui.lvStatusBar().setTransportMode("RatDeck");
+            }
+
             ui.update();
         }
     }
@@ -1049,6 +1210,12 @@ void loop() {
                           radioOnline ? "ON" : "OFF",
                           sdStore.isReady() ? "OK" : "FAIL",
                           flash.isReady() ? "OK" : "FAIL");
+            if (radioOnline) {
+                Serial.printf("[HEART] freq=%lu SF%d BW%lu CR4/%d mode=%d\n",
+                    (unsigned long)radio.getFrequency(), radio.getSpreadingFactor(),
+                    (unsigned long)radio.getSignalBandwidth(), radio.getCodingRate4(),
+                    (int)arbitrator.getMode());
+            }
             maxLoopTime = 0;
         }
     }

@@ -60,6 +60,15 @@ bool UserConfig::parseJson(const String& json) {
 
     _settings.displayName = doc["display_name"] | "";
     _settings.devMode     = doc["dev_mode"]     | false;
+    _settings.propagationNodeHash = doc["prop_node"] | "";
+
+    // TDM / Meshtastic
+    _settings.radioMode      = doc["radio_mode"]     | 0;
+    _settings.tdmSlotMs      = doc["tdm_slot_ms"]    | (long)3000;
+    _settings.tdmRetDutyPct  = doc["tdm_ret_duty"]   | 50;
+    _settings.meshFrequency  = doc["mesh_freq"]      | (long)869525000;
+    _settings.meshSF         = doc["mesh_sf"]        | 11;
+    _settings.meshBW         = doc["mesh_bw"]        | (long)250000;
 
     Serial.println("[CONFIG] Settings loaded");
     return true;
@@ -102,6 +111,15 @@ String UserConfig::serializeToJson() const {
 
     doc["display_name"] = _settings.displayName;
     doc["dev_mode"]     = _settings.devMode;
+    doc["prop_node"]    = _settings.propagationNodeHash;
+
+    // TDM / Meshtastic
+    doc["radio_mode"]    = _settings.radioMode;
+    doc["tdm_slot_ms"]   = _settings.tdmSlotMs;
+    doc["tdm_ret_duty"]  = _settings.tdmRetDutyPct;
+    doc["mesh_freq"]     = _settings.meshFrequency;
+    doc["mesh_sf"]       = _settings.meshSF;
+    doc["mesh_bw"]       = _settings.meshBW;
 
     String json;
     serializeJson(doc, json);

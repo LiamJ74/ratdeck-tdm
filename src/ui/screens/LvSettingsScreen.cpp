@@ -11,6 +11,8 @@
 #include "transport/WiFiInterface.h"
 #include "reticulum/ReticulumManager.h"
 #include "reticulum/IdentityManager.h"
+#include "reticulum/LXMFManager.h"
+#include "radio/RadioArbitrator.h"
 #include <Arduino.h>
 #include <esp_system.h>
 #include <nvs_flash.h>
@@ -20,20 +22,22 @@
 
 struct RadioPresetLv {
     const char* name;
-    uint8_t sf; uint32_t bw; uint8_t cr; int8_t txPower; long preamble;
+    uint32_t freq; uint8_t sf; uint32_t bw; uint8_t cr; int8_t txPower; long preamble;
 };
 static const RadioPresetLv LV_PRESETS[] = {
-    {"Balanced",   9,  125000, 5,  17, 18},
-    {"Long Range", 12,  62500, 8,  22, 18},
-    {"Fast",       7,  250000, 5,  14, 18},
+    {"Balanced",        869525000,  9, 125000, 5, 17, 18},
+    {"Long Range",      869525000, 12,  62500, 8, 22, 18},
+    {"Fast",            869525000,  7, 250000, 5, 14, 18},
+    {"Sideband 868",    868000000, 10,  62500, 6, 14, 18},
 };
-static constexpr int LV_NUM_PRESETS = 3;
+static constexpr int LV_NUM_PRESETS = 4;
 
 int LvSettingsScreen::detectPreset() const {
     if (!_cfg) return -1;
     auto& s = _cfg->settings();
     for (int i = 0; i < LV_NUM_PRESETS; i++) {
-        if (s.loraSF == LV_PRESETS[i].sf && s.loraBW == LV_PRESETS[i].bw
+        if (s.loraFrequency == LV_PRESETS[i].freq
+            && s.loraSF == LV_PRESETS[i].sf && s.loraBW == LV_PRESETS[i].bw
             && s.loraCR == LV_PRESETS[i].cr && s.loraTxPower == LV_PRESETS[i].txPower)
             return i;
     }
@@ -44,8 +48,8 @@ void LvSettingsScreen::applyPreset(int presetIdx) {
     if (!_cfg || presetIdx < 0 || presetIdx >= LV_NUM_PRESETS) return;
     auto& s = _cfg->settings();
     const auto& p = LV_PRESETS[presetIdx];
-    s.loraSF = p.sf; s.loraBW = p.bw; s.loraCR = p.cr;
-    s.loraTxPower = p.txPower; s.loraPreamble = p.preamble;
+    s.loraFrequency = p.freq; s.loraSF = p.sf; s.loraBW = p.bw;
+    s.loraCR = p.cr; s.loraTxPower = p.txPower; s.loraPreamble = p.preamble;
 }
 
 bool LvSettingsScreen::isEditable(int idx) const {
@@ -222,22 +226,121 @@ void LvSettingsScreen::buildItems() {
     _categories.push_back({"Display & Input", dispStart, idx - dispStart,
         [&s]() { return String(s.brightness) + "%"; }});
 
-    // Radio
+    // Radio — unified Reticulum + Meshtastic/TDM settings
     int radioStart = idx;
     {
+        SettingItem modeItem;
+        modeItem.label = "Mode";
+        modeItem.type = SettingType::ENUM_CHOICE;
+        modeItem.getter = [&s]() { return (int)s.radioMode; };
+        modeItem.setter = [this, &s](int v) {
+            s.radioMode = (uint8_t)v;
+            if (_arb) _arb->setMode((RadioMode)v);
+        };
+        modeItem.minVal = 0; modeItem.maxVal = 2; modeItem.step = 1;
+        modeItem.enumLabels = {"Reticulum", "Meshtastic", "TDM"};
+        _items.push_back(modeItem);
+        idx++;
+    }
+    // --- Reticulum section ---
+    _items.push_back({"--- RETICULUM ---", SettingType::READONLY, nullptr, nullptr,
+        [&s](int) -> String {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "SF%d BW%luk %ddBm", s.loraSF,
+                (unsigned long)(s.loraBW / 1000), s.loraTxPower);
+            return String(buf);
+        }});
+    idx++;
+    {
         SettingItem presetItem;
-        presetItem.label = "Preset";
+        presetItem.label = "Ret. Preset";
         presetItem.type = SettingType::ENUM_CHOICE;
         presetItem.getter = [this]() { int p = detectPreset(); return (p >= 0) ? p : LV_NUM_PRESETS; };
         presetItem.setter = [this](int v) { if (v >= 0 && v < LV_NUM_PRESETS) applyPreset(v); };
         presetItem.minVal = 0; presetItem.maxVal = LV_NUM_PRESETS; presetItem.step = 1;
-        presetItem.enumLabels = {"Balanced", "Long Range", "Fast", "Custom"};
+        presetItem.enumLabels = {"Balanced", "Long Range", "Fast", "Sideband 868", "Custom"};
         _items.push_back(presetItem);
         idx++;
     }
-    // Custom radio parameters — only visible in Developer Mode
+    // --- Meshtastic section ---
+    _items.push_back({"--- MESHTASTIC ---", SettingType::READONLY, nullptr, nullptr,
+        [&s](int) -> String {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%.3f SF%d %luk",
+                s.meshFrequency / 1e6, s.meshSF,
+                (unsigned long)(s.meshBW / 1000));
+            return String(buf);
+        }});
+    idx++;
+    {
+        struct MeshRegion { const char* name; uint32_t freq; uint8_t sf; uint32_t bw; };
+        static const MeshRegion regions[] = {
+            {"EU868 LongFast",  869525000, 11, 250000},
+            {"EU868 MedSlow",   869525000,  9, 250000},
+            {"US915 LongFast",  906875000, 11, 250000},
+            {"US915 MedSlow",   906875000,  9, 250000},
+            {"ANZ915 LongFast", 916000000, 11, 250000},
+            {"Custom",                  0,  0,      0},
+        };
+        static constexpr int NUM_REGIONS = sizeof(regions) / sizeof(regions[0]);
+
+        auto detectRegion = [&s]() -> int {
+            for (int i = 0; i < NUM_REGIONS - 1; i++) {
+                if (s.meshFrequency == regions[i].freq &&
+                    s.meshSF == regions[i].sf &&
+                    s.meshBW == regions[i].bw)
+                    return i;
+            }
+            return NUM_REGIONS - 1;
+        };
+
+        SettingItem regionItem;
+        regionItem.label = "Mesh Region";
+        regionItem.type = SettingType::ENUM_CHOICE;
+        regionItem.getter = detectRegion;
+        regionItem.setter = [this, &s](int v) {
+            if (v < 0 || v >= NUM_REGIONS - 1) return;
+            s.meshFrequency = regions[v].freq;
+            s.meshSF = regions[v].sf;
+            s.meshBW = regions[v].bw;
+            if (_arb) {
+                RadioProfile mp = _arb->meshtasticProfile();
+                mp.frequency = s.meshFrequency;
+                mp.spreadingFactor = s.meshSF;
+                mp.bandwidth = s.meshBW;
+                _arb->setMeshtasticProfile(mp);
+            }
+        };
+        regionItem.minVal = 0; regionItem.maxVal = NUM_REGIONS - 1; regionItem.step = 1;
+        for (int i = 0; i < NUM_REGIONS; i++) regionItem.enumLabels.push_back(regions[i].name);
+        _items.push_back(regionItem);
+        idx++;
+    }
+    // --- TDM section ---
+    _items.push_back({"--- TDM ---", SettingType::READONLY, nullptr, nullptr,
+        [&s](int) -> String {
+            return String(s.tdmSlotMs) + "ms " + String(s.tdmRetDutyPct) + "% ret";
+        }});
+    idx++;
+    _items.push_back({"TDM Slot", SettingType::INTEGER,
+        [&s]() { return (int)s.tdmSlotMs; },
+        [this, &s](int v) {
+            s.tdmSlotMs = (uint32_t)v;
+            if (_arb) _arb->setSlotDuration(v);
+        },
+        [](int v) { return String(v) + " ms"; }, 500, 10000, 500});
+    idx++;
+    _items.push_back({"TDM Ret. Duty", SettingType::INTEGER,
+        [&s]() { return (int)s.tdmRetDutyPct; },
+        [this, &s](int v) {
+            s.tdmRetDutyPct = (uint8_t)v;
+            if (_arb) _arb->setReticulumDuty(v / 100.0f);
+        },
+        [](int v) { return String(v) + "%"; }, 10, 90, 5});
+    idx++;
+    // --- Dev mode: manual fine-tuning ---
     if (s.devMode) {
-        _items.push_back({"Frequency", SettingType::INTEGER,
+        _items.push_back({"Ret. Freq", SettingType::INTEGER,
             [&s]() { return (int)(s.loraFrequency / 1000); },
             [&s](int v) { s.loraFrequency = (uint32_t)v * 1000; },
             [](int v) -> String {
@@ -246,15 +349,15 @@ void LvSettingsScreen::buildItems() {
             },
             137000, 1020000, 125});
         idx++;
-        _items.push_back({"TX Power", SettingType::INTEGER,
+        _items.push_back({"Ret. TX Power", SettingType::INTEGER,
             [&s]() { return s.loraTxPower; }, [&s](int v) { s.loraTxPower = v; },
             [](int v) { return String(v) + " dBm"; }, -9, 22, 1});
         idx++;
-        _items.push_back({"Spread Factor", SettingType::INTEGER,
+        _items.push_back({"Ret. SF", SettingType::INTEGER,
             [&s]() { return s.loraSF; }, [&s](int v) { s.loraSF = v; },
             [](int v) { return String("SF") + String(v); }, 5, 12, 1});
         idx++;
-        _items.push_back({"Bandwidth", SettingType::ENUM_CHOICE,
+        _items.push_back({"Ret. BW", SettingType::ENUM_CHOICE,
             [&s]() {
                 if (s.loraBW <= 62500)  return 0;
                 if (s.loraBW <= 125000) return 1;
@@ -267,17 +370,67 @@ void LvSettingsScreen::buildItems() {
             },
             nullptr, 0, 3, 1, {"62.5k", "125k", "250k", "500k"}});
         idx++;
-        _items.push_back({"Coding Rate", SettingType::INTEGER,
-            [&s]() { return s.loraCR; }, [&s](int v) { s.loraCR = v; },
-            [](int v) { return String("4/") + String(v); }, 5, 8, 1});
+        _items.push_back({"Mesh Freq", SettingType::INTEGER,
+            [&s]() { return (int)(s.meshFrequency / 1000); },
+            [this, &s](int v) {
+                s.meshFrequency = (uint32_t)v * 1000;
+                if (_arb) {
+                    RadioProfile mp = _arb->meshtasticProfile();
+                    mp.frequency = s.meshFrequency;
+                    _arb->setMeshtasticProfile(mp);
+                }
+            },
+            [](int v) -> String {
+                char buf[16]; snprintf(buf, sizeof(buf), "%d.%03d MHz", v / 1000, v % 1000);
+                return String(buf);
+            },
+            137000, 1020000, 125});
         idx++;
-        _items.push_back({"Preamble", SettingType::INTEGER,
-            [&s]() { return (int)s.loraPreamble; }, [&s](int v) { s.loraPreamble = v; },
-            [](int v) { return String(v); }, 6, 65, 1});
+        _items.push_back({"Mesh SF", SettingType::INTEGER,
+            [&s]() { return (int)s.meshSF; },
+            [this, &s](int v) {
+                s.meshSF = (uint8_t)v;
+                if (_arb) {
+                    RadioProfile mp = _arb->meshtasticProfile();
+                    mp.spreadingFactor = v;
+                    _arb->setMeshtasticProfile(mp);
+                }
+            },
+            [](int v) { return String("SF") + String(v); }, 5, 12, 1});
         idx++;
+        {
+            SettingItem bwItem;
+            bwItem.label = "Mesh BW";
+            bwItem.type = SettingType::ENUM_CHOICE;
+            bwItem.getter = [&s]() {
+                if (s.meshBW <= 62500)  return 0;
+                if (s.meshBW <= 125000) return 1;
+                if (s.meshBW <= 250000) return 2;
+                return 3;
+            };
+            bwItem.setter = [this, &s](int v) {
+                static const uint32_t bws[] = {62500, 125000, 250000, 500000};
+                s.meshBW = bws[constrain(v, 0, 3)];
+                if (_arb) {
+                    RadioProfile mp = _arb->meshtasticProfile();
+                    mp.bandwidth = s.meshBW;
+                    _arb->setMeshtasticProfile(mp);
+                }
+            };
+            bwItem.minVal = 0; bwItem.maxVal = 3; bwItem.step = 1;
+            bwItem.enumLabels = {"62.5k", "125k", "250k", "500k"};
+            _items.push_back(bwItem);
+            idx++;
+        }
     }
     _categories.push_back({"Radio", radioStart, idx - radioStart,
-        [this]() { int p = detectPreset(); return (p >= 0) ? String(LV_PRESETS[p].name) : String("Custom"); }});
+        [this, &s]() {
+            const char* modes[] = {"Retic.", "Mesh", "TDM"};
+            String sum = modes[constrain((int)s.radioMode, 0, 2)];
+            int p = detectPreset();
+            if (p >= 0) { sum += " "; sum += LV_PRESETS[p].name; }
+            return sum;
+        }});
 
     // Network
     int netStart = idx;
@@ -358,6 +511,42 @@ void LvSettingsScreen::buildItems() {
         [&s](int v) { s.bleEnabled = (v != 0); },
         [](int v) { return v ? String("ON") : String("OFF"); }});
     idx++;
+    // --- LXMF Propagation ---
+    _items.push_back({"--- PROPAGATION ---", SettingType::READONLY, nullptr, nullptr,
+        [](int) { return String(""); }});
+    idx++;
+    {
+        SettingItem propNode;
+        propNode.label = "Prop. Node Hash";
+        propNode.type = SettingType::TEXT_INPUT;
+        propNode.textGetter = [&s]() { return s.propagationNodeHash; };
+        propNode.textSetter = [&s](const String& v) { s.propagationNodeHash = v; };
+        propNode.maxTextLen = 32;
+        propNode.formatter = [&s](int) {
+            if (s.propagationNodeHash.isEmpty()) return String("(none)");
+            return String(s.propagationNodeHash.substring(0, 12) + "...");
+        };
+        _items.push_back(propNode);
+        idx++;
+    }
+    {
+        SettingItem syncProp;
+        syncProp.label = "Sync Propagation";
+        syncProp.type = SettingType::ACTION;
+        syncProp.formatter = [this](int) {
+            return (_lxmf && _lxmf->hasPropagationNode()) ? String("[Enter]") : String("No Node");
+        };
+        syncProp.action = [this]() {
+            if (!_lxmf || !_lxmf->hasPropagationNode()) {
+                if (_ui) _ui->lvStatusBar().showToast("Set prop. node first!", 1500);
+                return;
+            }
+            _lxmf->requestPropSync();
+            if (_ui) _ui->lvStatusBar().showToast("Propagation sync...", 1500);
+        };
+        _items.push_back(syncProp);
+        idx++;
+    }
     _categories.push_back({"Network", netStart, idx - netStart,
         [&s]() {
             const char* modes[] = {"OFF", "AP", "STA"};
@@ -1172,9 +1361,33 @@ void LvSettingsScreen::applyAndSave() {
         _radio->setPreambleLength(s.loraPreamble);
         _radio->receive();
     }
+    // Sync arbitrator's Reticulum profile with updated config
+    if (_arb) {
+        RadioProfile rp = _arb->reticulumProfile();
+        rp.frequency = s.loraFrequency;
+        rp.spreadingFactor = s.loraSF;
+        rp.bandwidth = s.loraBW;
+        rp.codingRate = s.loraCR;
+        rp.txPower = s.loraTxPower;
+        rp.preambleLength = s.loraPreamble;
+        _arb->setReticulumProfile(rp);
+    }
     if (_audio) {
         _audio->setEnabled(s.audioEnabled);
         _audio->setVolume(s.audioVolume);
+    }
+
+    // Update propagation node on LXMF manager
+    if (_lxmf) {
+        if (!s.propagationNodeHash.isEmpty()) {
+            RNS::Bytes propHash;
+            propHash.assignHex(s.propagationNodeHash.c_str());
+            if (propHash.size() >= 16) {
+                _lxmf->setPropagationNode(propHash);
+            }
+        } else {
+            _lxmf->setPropagationNode(RNS::Bytes());
+        }
     }
 
     // Detect TCP server change before saving

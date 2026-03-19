@@ -15,6 +15,8 @@ class WiFiInterface;
 class TCPClientInterface;
 class ReticulumManager;
 class IdentityManager;
+class RadioArbitrator;
+class LXMFManager;
 
 enum class SettingType : uint8_t {
     READONLY,
@@ -70,6 +72,8 @@ public:
     void setTCPClients(std::vector<TCPClientInterface*>* tcp) { _tcp = tcp; }
     void setRNS(ReticulumManager* rns) { _rns = rns; }
     void setIdentityManager(IdentityManager* idm) { _idMgr = idm; }
+    void setArbitrator(RadioArbitrator* arb) { _arb = arb; }
+    void setLXMFManager(LXMFManager* lxmf) { _lxmf = lxmf; }
     void setUIManager(UIManager* ui) { _ui = ui; }
     void setIdentityHash(const String& hash) { _identityHash = hash; }
     void setDestinationHash(const String& hash) { _destinationHash = hash; }
@@ -109,6 +113,8 @@ private:
     std::vector<TCPClientInterface*>* _tcp = nullptr;
     ReticulumManager* _rns = nullptr;
     IdentityManager* _idMgr = nullptr;
+    RadioArbitrator* _arb = nullptr;
+    LXMFManager* _lxmf = nullptr;
     UIManager* _ui = nullptr;
     String _identityHash;
     String _destinationHash;

@@ -1,14 +1,27 @@
 #include "FlashStore.h"
 
 bool FlashStore::begin() {
-    // Partition label must match partitions_16MB.csv ("littlefs")
-    // Arduino ESP32 LittleFS defaults to "spiffs" label, so we must specify it
-    if (!LittleFS.begin(true, "/littlefs", 10, "littlefs")) {
+    // Try "spiffs" label first (Launcher partition table), then "littlefs" (standalone)
+    // LittleFS can mount on any data partition regardless of the label name.
+    if (LittleFS.begin(true, "/littlefs", 10, "spiffs")) {
+        Serial.println("[FLASH] Mounted on 'spiffs' partition (Launcher mode)");
+    } else if (LittleFS.begin(true, "/littlefs", 10, "littlefs")) {
+        Serial.println("[FLASH] Mounted on 'littlefs' partition (standalone mode)");
+    } else {
         Serial.println("[FLASH] LittleFS mount failed, formatting...");
-        LittleFS.format();
-        if (!LittleFS.begin(false, "/littlefs", 10, "littlefs")) {
-            Serial.println("[FLASH] LittleFS failed after format!");
-            return false;
+        // Try formatting on spiffs first (more likely if Launcher is present)
+        if (LittleFS.begin(false, "/littlefs", 10, "spiffs")) {
+            LittleFS.format();
+            if (!LittleFS.begin(true, "/littlefs", 10, "spiffs")) {
+                Serial.println("[FLASH] LittleFS format failed on spiffs!");
+                return false;
+            }
+        } else {
+            LittleFS.format();
+            if (!LittleFS.begin(false, "/littlefs", 10, "littlefs")) {
+                Serial.println("[FLASH] LittleFS format failed!");
+                return false;
+            }
         }
     }
     _ready = true;

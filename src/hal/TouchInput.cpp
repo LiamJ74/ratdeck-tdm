@@ -70,16 +70,24 @@ bool TouchInput::readGT911() {
         return false;
     }
 
-    Wire.requestFrom((uint8_t)TOUCH_I2C_ADDR, (uint8_t)6);
-    if (Wire.available() < 6) {
+    Wire.requestFrom((uint8_t)TOUCH_I2C_ADDR, (uint8_t)4);
+    if (Wire.available() < 4) {
         _touched = false;
         return false;
     }
 
-    Wire.read(); // track ID
-    _x = Wire.read() | (Wire.read() << 8);
-    _y = Wire.read() | (Wire.read() << 8);
-    Wire.read(); // size (unused)
+    // 0x8150 is the X low byte itself; the track ID lives at 0x814F. Consuming
+    // a track-ID byte here shifted every coordinate one byte left, which put
+    // the real value in the high byte and produced garbage ~256x too large.
+    // Each byte is read into its own variable: in
+    // "Wire.read() | (Wire.read() << 8)" the operand evaluation order is
+    // unspecified, so the bytes could land either way round.
+    const uint8_t xLo = Wire.read();
+    const uint8_t xHi = Wire.read();
+    const uint8_t yLo = Wire.read();
+    const uint8_t yHi = Wire.read();
+    _x = (int16_t)((uint16_t)xLo | ((uint16_t)xHi << 8));
+    _y = (int16_t)((uint16_t)yLo | ((uint16_t)yHi << 8));
 
     _touched = true;
 

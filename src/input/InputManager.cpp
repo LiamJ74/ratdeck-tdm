@@ -121,6 +121,9 @@ void InputManager::update() {
         unsigned long now = millis();
         if (now - _lastTouchPoll >= TOUCH_POLL_MS) {
             _lastTouchPoll = now;
+            // Refresh the GT911 reading; without this isTouched() never
+            // becomes true and no touch reaches LVGL.
+            _touch->update();
             if (_touch->isTouched()) {
                 _activity = true;
                 _strongActivity = true;

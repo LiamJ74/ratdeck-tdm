@@ -53,6 +53,9 @@
 #define TOUCH_INT           16
 // GT911 I2C address: typically 0x5D or 0x14 (depends on INT state at boot)
 #define TOUCH_I2C_ADDR      0x5D
+// GT911 reports in the panel's native portrait frame; this is its max Y,
+// used to flip the axis when mapping into the landscape display frame.
+#define TOUCH_RAW_MAX_Y     239
 
 // --- Trackball ---
 #define TBALL_UP             3

@@ -18,4 +18,7 @@ void feedKey(const KeyEvent& evt);
 // Get the LVGL input group (for focusing widgets)
 lv_group_t* group();
 
+// Log raw->mapped touch coordinates over serial (for calibration)
+void setTouchDebug(bool on);
+
 }  // namespace LvInput

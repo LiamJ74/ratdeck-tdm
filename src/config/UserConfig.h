@@ -61,7 +61,7 @@ struct UserSettings {
     uint8_t radioMode = 0;           // 0=Reticulum, 1=Meshtastic, 2=TDM
     uint32_t tdmSlotMs = 3000;       // TDM slot duration in ms
     uint8_t tdmRetDutyPct = 50;      // Reticulum duty cycle percentage (0-100)
-    uint32_t meshFrequency = 869525000;  // Meshtastic frequency (EU868 LongFast)
+    uint32_t meshFrequency = MESH_DEFAULT_FREQ;  // Meshtastic LongFast (region-dependent)
     uint8_t meshSF = 11;
     uint32_t meshBW = 250000;
 

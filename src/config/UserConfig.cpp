@@ -12,6 +12,24 @@ bool UserConfig::parseJson(const String& json) {
     }
 
     _settings.loraFrequency = doc["lora_freq"] | (long)LORA_DEFAULT_FREQ;
+
+    // A config saved by a build for another region would otherwise persist a
+    // frequency outside this region's ISM band. Transmitting there is not
+    // licence-exempt, so fall back to the compiled default instead.
+#ifdef LORA_REGION_US915
+    const bool freqInBand = _settings.loraFrequency >= 902000000UL
+                         && _settings.loraFrequency <= 928000000UL;
+#else
+    const bool freqInBand = _settings.loraFrequency >= 863000000UL
+                         && _settings.loraFrequency <= 870000000UL;
+#endif
+    if (!freqInBand) {
+        Serial.printf("[CONFIG] Saved frequency %lu Hz is out of band for this "
+                      "region build; resetting to %lu Hz\n",
+                      (unsigned long)_settings.loraFrequency,
+                      (unsigned long)LORA_DEFAULT_FREQ);
+        _settings.loraFrequency = LORA_DEFAULT_FREQ;
+    }
     _settings.loraSF        = doc["lora_sf"]   | (int)LORA_DEFAULT_SF;
     _settings.loraBW        = doc["lora_bw"]   | (long)LORA_DEFAULT_BW;
     _settings.loraCR        = doc["lora_cr"]   | (int)LORA_DEFAULT_CR;
@@ -66,7 +84,17 @@ bool UserConfig::parseJson(const String& json) {
     _settings.radioMode      = doc["radio_mode"]     | 0;
     _settings.tdmSlotMs      = doc["tdm_slot_ms"]    | (long)3000;
     _settings.tdmRetDutyPct  = doc["tdm_ret_duty"]   | 50;
-    _settings.meshFrequency  = doc["mesh_freq"]      | (long)869525000;
+    _settings.meshFrequency  = doc["mesh_freq"]      | (long)MESH_DEFAULT_FREQ;
+#ifdef LORA_REGION_US915
+    if (_settings.meshFrequency < 902000000UL || _settings.meshFrequency > 928000000UL) {
+#else
+    if (_settings.meshFrequency < 863000000UL || _settings.meshFrequency > 870000000UL) {
+#endif
+        Serial.printf("[CONFIG] Saved mesh frequency %lu Hz out of band; resetting to %lu Hz\n",
+                      (unsigned long)_settings.meshFrequency,
+                      (unsigned long)MESH_DEFAULT_FREQ);
+        _settings.meshFrequency = MESH_DEFAULT_FREQ;
+    }
     _settings.meshSF         = doc["mesh_sf"]        | 11;
     _settings.meshBW         = doc["mesh_bw"]        | (long)250000;
 

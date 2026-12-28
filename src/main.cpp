@@ -363,7 +363,7 @@ void setup() {
         radio.setPreambleLength(LORA_DEFAULT_PREAMBLE);
         radio.receive();
         radioOnline = true;
-        Serial.println("[RADIO] SX1262 online at 915 MHz");
+        Serial.printf("[RADIO] SX1262 online at %lu Hz\n", (unsigned long)LORA_DEFAULT_FREQ);
     } else {
         Serial.println("[RADIO] SX1262 not detected!");
     }

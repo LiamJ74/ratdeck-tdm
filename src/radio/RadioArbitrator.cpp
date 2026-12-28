@@ -34,7 +34,7 @@ void RadioArbitrator::begin(SX1262* radio) {
 RadioProfile RadioArbitrator::defaultMeshtasticProfile() {
     RadioProfile p;
     // Meshtastic LongFast, EU868 channel 0
-    p.frequency      = 869525000;   // 869.525 MHz
+    p.frequency      = MESH_DEFAULT_FREQ;   // region default (see BoardConfig.h)
     p.spreadingFactor = 11;
     p.bandwidth      = 250000;      // 250 kHz
     p.codingRate     = 5;           // 4/5 (CR=1 in Meshtastic)

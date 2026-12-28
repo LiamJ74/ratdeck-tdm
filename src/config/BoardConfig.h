@@ -21,12 +21,30 @@
 #define LORA_DIO2_AS_RF_SWITCH  true
 // TCXO voltage: 1.8V for T-Deck Plus integrated SX1262 (Ratputer Cap LoRa uses 3.0V/0x06)
 #define LORA_TCXO_VOLTAGE       0x02   // MODE_TCXO_1_8V_6X
-#define LORA_DEFAULT_FREQ       868000000  // EU868
+// Default LoRa region. Override at build time with -DLORA_REGION_US915 (or
+// -DLORA_DEFAULT_FREQ=<Hz>). Transmitting on 868 MHz is not licence-exempt in
+// ITU Region 2, so builds for North America must not ship the EU default.
+#ifndef LORA_DEFAULT_FREQ
+  #ifdef LORA_REGION_US915
+    #define LORA_DEFAULT_FREQ     915000000  // US915
+  #else
+    #define LORA_DEFAULT_FREQ     868000000  // EU868
+  #endif
+#endif
 #define LORA_DEFAULT_BW         125000     // Avoid SF10/BW62500 LDRO boundary (SX1262↔SX1276 interop)
 #define LORA_DEFAULT_SF         8
 #define LORA_DEFAULT_CR         6
 #define LORA_DEFAULT_TX_POWER   14
 #define LORA_DEFAULT_PREAMBLE   18
+
+// Meshtastic LongFast channel 0, matched to the same region as above.
+#ifndef MESH_DEFAULT_FREQ
+  #ifdef LORA_REGION_US915
+    #define MESH_DEFAULT_FREQ     906875000  // US915 LongFast
+  #else
+    #define MESH_DEFAULT_FREQ     869525000  // EU868 LongFast
+  #endif
+#endif
 
 // --- Shared SPI Bus (display + LoRa + SD) ---
 #define SPI_SCK             40
